@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: posts-app
+  labels:
+    app: posts-api
+data:
+  MONGO_URI: >-
+    mongodb://mongo-0.mongo-service.posts-app.svc.cluster.local:27017,mongo-1.mongo-service.posts-app.svc.cluster.local:27017,mongo-2.mongo-service.posts-app.svc.cluster.local:27017/?replicaSet=rs0&readPreference=primaryPreferred
+  MONGO_DB_NAME: "postsdb"
+  LOG_LEVEL: "info"

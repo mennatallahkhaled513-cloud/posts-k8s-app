@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: posts-api-service
+  namespace: posts-app
+  labels:
+    app: posts-api
+spec:
+  type: ClusterIP          # Internal only — exposed externally via Ingress
+  selector:
+    app: posts-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP

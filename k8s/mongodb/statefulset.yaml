@@ -1,0 +1,206 @@
+---
+# Headless Service — gives each pod a stable DNS name:
+#   mongo-0.mongo-service, mongo-1.mongo-service, mongo-2.mongo-service
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo-service
+  namespace: posts-app
+  labels:
+    app: mongodb
+spec:
+  clusterIP: None          # Headless
+  selector:
+    app: mongodb
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: 27017
+
+---
+# ClusterIP service for internal access
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo-nodeport
+  namespace: posts-app
+  labels:
+    app: mongodb
+spec:
+  type: ClusterIP
+  selector:
+    app: mongodb
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: 27017
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  namespace: posts-app
+  labels:
+    app: mongodb
+spec:
+  serviceName: mongo-service
+  replicas: 3
+  selector:
+    matchLabels:
+      app: mongodb
+  template:
+    metadata:
+      labels:
+        app: mongodb
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - mongodb
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 60
+
+      containers:
+        - name: mongo
+          image: mongo:7.0
+          command:
+            - bash
+            - "-c"
+            - |
+              set -e
+
+              # Start mongod in the background
+              mongod --replSet rs0 \
+                     --bind_ip_all \
+                     --wiredTigerCacheSizeGB 0.25 &
+              MONGOD_PID=$!
+
+              # Wait until local mongod is accepting connections
+              echo "[${HOSTNAME}] Waiting for local mongod..."
+              until mongosh --host 127.0.0.1:27017 \
+                            --eval "db.adminCommand('ping')" &>/dev/null; do
+                sleep 2
+              done
+              echo "[${HOSTNAME}] mongod is ready."
+
+              PRIMARY="mongo-0.mongo-service.posts-app.svc.cluster.local:27017"
+
+              if [[ "${HOSTNAME}" == "mongo-0" ]]; then
+                # ── mongo-0: initiate as a single-member replica set ──────────
+                STATUS=$(mongosh --host 127.0.0.1:27017 --quiet --eval \
+                  "try { rs.status().ok } catch(e) { 0 }")
+
+                if [[ "$STATUS" != "1" ]]; then
+                  echo "[mongo-0] Initiating replica set with single member..."
+                  mongosh --host 127.0.0.1:27017 --eval '
+                    rs.initiate({
+                      _id: "rs0",
+                      members: [
+                        { _id: 0, host: "mongo-0.mongo-service.posts-app.svc.cluster.local:27017", priority: 2 }
+                      ]
+                    })
+                  '
+                  echo "[mongo-0] Waiting to become primary..."
+                  until mongosh --host 127.0.0.1:27017 --quiet \
+                                --eval "db.isMaster().ismaster" 2>/dev/null | grep -q "true"; do
+                    sleep 2
+                  done
+                  echo "[mongo-0] Is primary."
+                else
+                  echo "[mongo-0] Replica set already initialised."
+                fi
+
+              else
+                # ── mongo-1 / mongo-2: wait for mongo-0 primary, then add self ─
+                MY_HOST="${HOSTNAME}.mongo-service.posts-app.svc.cluster.local:27017"
+
+                echo "[${HOSTNAME}] Waiting for mongo-0 to become primary..."
+                until mongosh --host "${PRIMARY}" --quiet \
+                              --eval "db.isMaster().ismaster" 2>/dev/null | grep -q "true"; do
+                  sleep 3
+                done
+                echo "[${HOSTNAME}] mongo-0 is primary."
+
+                # Check if this member is already part of the set
+                ALREADY=$(mongosh --host "${PRIMARY}" --quiet --eval \
+                  "rs.status().members.map(m => m.name).indexOf('${MY_HOST}')" 2>/dev/null || echo "-1")
+
+                if [[ "$ALREADY" == "-1" ]]; then
+                  echo "[${HOSTNAME}] Adding self to replica set..."
+                  mongosh --host "${PRIMARY}" --eval "rs.add('${MY_HOST}')"
+                  echo "[${HOSTNAME}] Added to replica set."
+                else
+                  echo "[${HOSTNAME}] Already a member of the replica set."
+                fi
+              fi
+
+              # Hand control back to mongod — keeps the container alive
+              wait $MONGOD_PID
+
+          ports:
+            - containerPort: 27017
+              name: mongo
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mongo-secret
+                  key: mongo-username
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongo-secret
+                  key: mongo-password
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+
+          livenessProbe:
+            exec:
+              command:
+                - mongosh
+                - "--eval"
+                - "db.adminCommand('ping')"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            exec:
+              command:
+                - mongosh
+                - "--eval"
+                - "db.adminCommand('ping')"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          volumeMounts:
+            - name: mongo-data
+              mountPath: /data/db
+
+  volumeClaimTemplates:
+    - metadata:
+        name: mongo-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp2
+        resources:
+          requests:
+            storage: 10Gi

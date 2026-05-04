@@ -1,0 +1,92 @@
+version: "3.9"
+
+services:
+  # ── MongoDB Replica Set (3 nodes) ──────────────────────────────────
+  mongo-0:
+    image: mongo:7.0
+    container_name: mongo-0
+    hostname: mongo-0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo0-data:/data/db
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo-1:
+    image: mongo:7.0
+    container_name: mongo-1
+    hostname: mongo-1
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongo1-data:/data/db
+    networks:
+      - app-network
+
+  mongo-2:
+    image: mongo:7.0
+    container_name: mongo-2
+    hostname: mongo-2
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27019:27017"
+    volumes:
+      - mongo2-data:/data/db
+    networks:
+      - app-network
+
+  # Initialize the replica set (runs once then exits)
+  mongo-init:
+    image: mongo:7.0
+    container_name: mongo-init
+    depends_on:
+      mongo-0:
+        condition: service_healthy
+    command: >
+      mongosh --host mongo-0:27017 --eval '
+        rs.initiate({
+          _id: "rs0",
+          members: [
+            { _id: 0, host: "mongo-0:27017" },
+            { _id: 1, host: "mongo-1:27017" },
+            { _id: 2, host: "mongo-2:27017" }
+          ]
+        })
+      '
+    networks:
+      - app-network
+
+  # ── Backend API ────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: posts-api
+    ports:
+      - "8000:8000"
+    environment:
+      - MONGO_URI=mongodb://mongo-0:27017,mongo-1:27017,mongo-2:27017/?replicaSet=rs0
+      - MONGO_DB_NAME=postsdb
+    depends_on:
+      mongo-0:
+        condition: service_healthy
+    networks:
+      - app-network
+    restart: unless-stopped
+
+volumes:
+  mongo0-data:
+  mongo1-data:
+  mongo2-data:
+
+networks:
+  app-network:
+    driver: bridge

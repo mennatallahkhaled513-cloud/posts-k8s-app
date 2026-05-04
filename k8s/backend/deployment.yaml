@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: posts-api
+  namespace: posts-app
+  labels:
+    app: posts-api
+    version: "1.0.0"
+spec:
+  # HPA will manage replicas — set a base of 2 for HA
+  replicas: 2
+  selector:
+    matchLabels:
+      app: posts-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1        # at most 1 extra pod during update
+      maxUnavailable: 0  # never take a pod down before a new one is ready
+  template:
+    metadata:
+      labels:
+        app: posts-api
+        version: "1.0.0"
+      annotations:
+        # Trigger redeploy when ConfigMap changes (via Helm/Kustomize hash)
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      # Spread replicas across different nodes for HA
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - posts-api
+                topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: posts-api
+          # Replace with your Docker Hub image after pushing
+          image: mennat2003/posts-api:1.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+
+          envFrom:
+            - configMapRef:
+                name: backend-config
+
+          resources:
+            requests:
+              cpu: "100m"      # HPA targets this value
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 2
+
+          # Graceful shutdown: let uvicorn finish in-flight requests
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
