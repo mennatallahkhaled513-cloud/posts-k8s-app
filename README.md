@@ -58,7 +58,7 @@ A production-grade CRUD API for Posts built with **FastAPI + MongoDB**, containe
 | Infrastructure | Terraform | Provision VPC + EKS |
 | Orchestration | Kubernetes | Scheduling & self-healing |
 | Auto-scaling | HPA | Scale 1→5 pods at 70% CPU |
-| Database | MongoDB 7 Replica Set | HA data layer |
+| Database | MongoDB 3 Replica Set | HA data layer |
 | DB Deployment | StatefulSet (3 pods) | Stable identity + PVCs |
 | Networking | ClusterIP + NGINX Ingress | Internal + external routing |
 | Storage | EBS gp3 | Persistent encrypted volumes |
